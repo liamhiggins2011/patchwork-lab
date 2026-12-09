@@ -1,0 +1,16 @@
+[package]
+name = "patchwork-lab"
+version = "0.1.0"
+edition = "2021"
+
+[dependencies]
+eframe = "0.31"
+cpal = "0.15"
+image = { version = "0.25", default-features = false, features = ["png"] }
+fundsp = { version = "0.23.0", default-features = false, features = ["std"] }
+
+[profile.dev]
+opt-level = 2
+
+[target.'cfg(target_os = "macos")'.dependencies]
+winit = "0.30"
