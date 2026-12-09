@@ -1362,6 +1362,83 @@ mod tests {
         std::fs::write(path, b).unwrap();
     }
 
+    /// The demo phrase: a one-bar beat for drums, else a short melody and a held chord.
+    fn phrase(patch: synth::Patch, kind: &str) -> Vec<f32> {
+        let sr = 48000.0;
+    let mut s = Synth::new(sr);
+    s.set_patch(0, patch);
+    let mut out = Vec::new();
+    let step = (sr * 0.25) as usize;
+    // drums: a one-bar beat; others: a short melody then a held chord
+    let events: Vec<(usize, Vec<u8>, usize)> = if kind == "Drums" {
+        let pat: [&[u8]; 8] = [&[36, 42], &[42], &[38, 42], &[42], &[36, 42], &[36, 42], &[38, 42], &[46]];
+        (0..16).map(|i| (i * step / 2, pat[i % 8].to_vec(), step / 4)).collect()
+    } else {
+        let base: u8 = if kind == "Bass" { 36 } else { 60 };
+        let mel = [0u8, 3, 7, 10, 12, 7];
+        let mut e: Vec<(usize, Vec<u8>, usize)> = mel.iter().enumerate().map(|(i, &m)| (i * step, vec![base + m], step * 3 / 4)).collect();
+        e.push((6 * step, vec![base, base + 7, base + 12, base + 15], step * 6));
+        e
+    };
+    let total = events.iter().map(|e| e.0 + e.2).max().unwrap() + (sr * 2.0) as usize;
+    let mut t = 0;
+    let mut offs: Vec<(usize, Vec<u8>)> = Vec::new();
+    while t < total {
+        for e in events.iter().filter(|e| e.0 == t) { for &n in &e.1 { s.note_on(n, 0.85); } offs.push((t + e.2, e.1.clone())); }
+        for o in offs.iter().filter(|o| o.0 == t) { for &n in &o.1 { s.note_off(n); } }
+        let next = events.iter().map(|e| e.0).chain(offs.iter().map(|o| o.0)).filter(|&x| x > t).min().unwrap_or(total).min(total);
+        let mut buf = vec![0.0f32; (next - t) * 2];
+        s.render(&mut buf, 2);
+        out.extend_from_slice(&buf);
+        t = next;
+    }
+        out
+    }
+
+    /// Listening candidates for presets whose sound changed with the new
+    /// engines: A is the current tuning, B and C are alternatives.
+    /// `PL_RENDER_DIR=/some/dir cargo test --release audition -- --ignored`.
+    #[test]
+    #[ignore]
+    fn audition() {
+        let dir = std::path::PathBuf::from(std::env::var("PL_RENDER_DIR").expect("set PL_RENDER_DIR"));
+        std::fs::create_dir_all(&dir).unwrap();
+        let lib = build_library();
+        type Tweak = fn(&mut synth::Patch);
+        let fams: &[(&str, &str, &str, &str, [(&str, Tweak); 3])] = &[
+            ("fm-ep", "Electric Piano", "Classic EP", "Crystal FM", [
+                ("current", |_| {}),
+                ("mellow: less bark, shorter tine", |p| { p.fm_index *= 0.6; p.fm_decay *= 0.7; }),
+                ("bright: more bark, longer tine", |p| { p.fm_index *= 1.4; p.fm_decay *= 1.3; }),
+            ]),
+            ("mallets", "Keys", "Mallets", "Poly Eight", [
+                ("current", |_| {}),
+                ("woody marimba: darker, shorter", |p| { p.structure = 0.2; p.cutoff = 0.35; p.damping = 0.4; }),
+                ("vibraphone: brighter, rings longer", |p| { p.structure = 0.3; p.cutoff = 0.6; p.damping = 0.75; }),
+            ]),
+            ("plucked", "Strings", "Plucked Strings", "", [
+                ("current", |_| {}),
+                ("nylon: darker, softer", |p| { p.cutoff = 0.4; p.damping = 0.6; }),
+                ("steel: brighter, slightly stiff, longer", |p| { p.structure = 0.35; p.cutoff = 0.7; p.damping = 0.78; }),
+            ]),
+            ("drums", "Drums", "Drum Kit", "Beat Box", [
+                ("current", |_| {}),
+                ("tight: shorter, brighter", |p| { p.decay *= 0.6; p.cutoff = (p.cutoff + 0.1).min(1.0); }),
+                ("big: longer, rounder", |p| { p.decay *= 1.6; p.cutoff = (p.cutoff - 0.1).max(0.3); }),
+            ]),
+        ];
+        for (tag, kind, sub, inst, cands) in fams {
+            let Some(p) = lib.iter().find(|p| p.kind == *kind && p.subtype == *sub && (inst.is_empty() || INSTRUMENTS[p.instrument].name == *inst)) else { panic!("no preset for {tag}") };
+            for (k, (label, tweak)) in cands.iter().enumerate() {
+                let mut patch = p.patch;
+                tweak(&mut patch);
+                let letter = ['A', 'B', 'C'][k];
+                write_wav(&dir.join(format!("{tag}-{letter}.wav")), &phrase(patch, kind), 48000);
+                println!("{tag}\t{letter}\t{label}\t{} ({:?})", p.name, patch.engine);
+            }
+        }
+    }
+
     /// Render a short demo of one preset per engine/subtype to WAVs, for
     /// listening A/B comparisons. Run with
     /// `PL_RENDER_DIR=/some/dir cargo test --release render_demos -- --ignored`.
@@ -1372,7 +1449,7 @@ mod tests {
         std::fs::create_dir_all(&dir).unwrap();
         let lib = build_library();
         let picks: &[(&str, &str, &str)] = &[
-            ("Drums", "Drum Kit", "Beat Box"), ("Keys", "Bells", "Crystal FM"), ("Keys", "Mallets", ""), ("Strings", "Plucked Strings", ""),
+            ("Drums", "Drum Kit", "Beat Box"), ("Keys", "Bells", "Crystal FM"), ("Keys", "Mallets", "Poly Eight"), ("Strings", "Plucked Strings", ""),
             ("Keys", "Plucked Keys", ""), ("Electric Piano", "Classic EP", "Tine Piano"), ("Electric Piano", "Classic EP", "Crystal FM"),
             ("Bass", "Digital Bass", "Crystal FM"), ("Bass", "Bass Line", "Mono Ladder"), ("Bass", "Hard Bass", "Modular One"),
             ("Pad", "Classic Synth Pad", "Poly Eight"), ("Lead", "Solo Lead", "Mono Ladder"), ("Pad", "Atmosphere", "Orbit Poly"),
@@ -1382,33 +1459,7 @@ mod tests {
         let sr = 48000.0;
         for (kind, sub, inst) in picks {
             let Some(p) = lib.iter().find(|p| p.kind == *kind && p.subtype == *sub && (inst.is_empty() || INSTRUMENTS[p.instrument].name == *inst)) else { println!("no preset for {kind}/{sub}/{inst}"); continue };
-            let mut s = Synth::new(sr);
-            s.set_patch(0, p.patch);
-            let mut out = Vec::new();
-            let step = (sr * 0.25) as usize;
-            // drums: a one-bar beat; others: a short melody then a held chord
-            let events: Vec<(usize, Vec<u8>, usize)> = if *kind == "Drums" {
-                let pat: [&[u8]; 8] = [&[36, 42], &[42], &[38, 42], &[42], &[36, 42], &[36, 42], &[38, 42], &[46]];
-                (0..16).map(|i| (i * step / 2, pat[i % 8].to_vec(), step / 4)).collect()
-            } else {
-                let base: u8 = if *kind == "Bass" { 36 } else { 60 };
-                let mel = [0u8, 3, 7, 10, 12, 7];
-                let mut e: Vec<(usize, Vec<u8>, usize)> = mel.iter().enumerate().map(|(i, &m)| (i * step, vec![base + m], step * 3 / 4)).collect();
-                e.push((6 * step, vec![base, base + 7, base + 12, base + 15], step * 6));
-                e
-            };
-            let total = events.iter().map(|e| e.0 + e.2).max().unwrap() + (sr * 2.0) as usize;
-            let mut t = 0;
-            let mut offs: Vec<(usize, Vec<u8>)> = Vec::new();
-            while t < total {
-                for e in events.iter().filter(|e| e.0 == t) { for &n in &e.1 { s.note_on(n, 0.85); } offs.push((t + e.2, e.1.clone())); }
-                for o in offs.iter().filter(|o| o.0 == t) { for &n in &o.1 { s.note_off(n); } }
-                let next = events.iter().map(|e| e.0).chain(offs.iter().map(|o| o.0)).filter(|&x| x > t).min().unwrap_or(total).min(total);
-                let mut buf = vec![0.0f32; (next - t) * 2];
-                s.render(&mut buf, 2);
-                out.extend_from_slice(&buf);
-                t = next;
-            }
+            let out = phrase(p.patch, kind);
             let fname = format!("{}-{}-{}.wav", kind, sub, INSTRUMENTS[p.instrument].name).replace(' ', "_").replace('&', "and");
             write_wav(&dir.join(fname), &out, sr as u32);
             println!("{} -> {} ({})", p.name, sub, INSTRUMENTS[p.instrument].name);
