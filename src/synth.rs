@@ -15,7 +15,7 @@ use crate::airwindows::TapeChannel;
 use crate::dx7;
 use crate::plaits;
 
-#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+#[derive(Clone, Copy, PartialEq, Eq, Debug, serde::Serialize, serde::Deserialize)]
 pub enum EngineKind {
     Analog,
     Fm,
@@ -31,7 +31,8 @@ pub enum EngineKind {
     Pluck,
 }
 
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Copy, Debug, serde::Serialize, serde::Deserialize)]
+#[serde(default)]
 pub struct Patch {
     pub engine: EngineKind,
     pub saw: f32,
@@ -483,6 +484,8 @@ pub struct Part {
     pub lo: u8,
     pub hi: u8,
     pub transpose: i8,
+    /// Library index of the preset shown for this part (for the window only).
+    pub preset: usize,
     voices: Vec<Voice>,
     lfo_phase: f32,
     mono_stack: Vec<u8>,
@@ -505,6 +508,7 @@ impl Part {
             lo: 0,
             hi: 127,
             transpose: 0,
+            preset: 0,
             voices: vec![Voice::new(); 16],
             lfo_phase: 0.0,
             mono_stack: Vec::new(),
@@ -543,6 +547,47 @@ pub struct Synth {
     pub scope: Vec<f32>,
     pub scope_pos: usize,
     pub level: f32,
+    /// Keyboard mode chosen in the window: 0 single, 1 split, 2 layer.
+    pub mode: u8,
+    /// Split point (first note of the upper part) for split mode.
+    pub split: u8,
+    /// Set once anything has configured the parts (the window or a saved state).
+    pub configured: bool,
+    /// Bumped by `load`, so an open window knows to re-read the state.
+    pub generation: u32,
+}
+
+/// Everything needed to bring a sound back, e.g. inside a DAW project.
+/// (Used by the plug-in; the standalone app keeps no saved state yet.)
+#[allow(dead_code)]
+#[derive(Clone, Debug, Default, serde::Serialize, serde::Deserialize)]
+#[serde(default)]
+pub struct SavedState {
+    pub version: u32,
+    pub parts: Vec<SavedPart>,
+    pub master: f32,
+    pub mode: u8,
+    pub split: u8,
+}
+
+#[allow(dead_code)]
+#[derive(Clone, Debug, serde::Serialize, serde::Deserialize)]
+#[serde(default)]
+pub struct SavedPart {
+    pub patch: Patch,
+    pub macros: [f32; 4],
+    pub enabled: bool,
+    pub volume: f32,
+    pub lo: u8,
+    pub hi: u8,
+    pub transpose: i8,
+    pub preset: usize,
+}
+
+impl Default for SavedPart {
+    fn default() -> Self {
+        SavedPart { patch: Patch::default(), macros: [0.5; 4], enabled: false, volume: 0.8, lo: 0, hi: 127, transpose: 0, preset: 0 }
+    }
 }
 
 impl Synth {
@@ -584,7 +629,63 @@ impl Synth {
             scope: vec![0.0; 1024],
             scope_pos: 0,
             level: 0.0,
+            mode: 0,
+            split: 60,
+            configured: false,
+            generation: 0,
         }
+    }
+
+    #[allow(dead_code)]
+    pub fn sample_rate(&self) -> f32 {
+        self.sr
+    }
+
+    #[allow(dead_code)]
+    pub fn save(&self) -> SavedState {
+        SavedState {
+            version: 1,
+            parts: self
+                .parts
+                .iter()
+                .map(|p| SavedPart { patch: p.base, macros: p.macros, enabled: p.enabled, volume: p.volume, lo: p.lo, hi: p.hi, transpose: p.transpose, preset: p.preset })
+                .collect(),
+            master: self.master,
+            mode: self.mode,
+            split: self.split,
+        }
+    }
+
+    /// Restore a saved sound. Stops any playing notes.
+    #[allow(dead_code)]
+    pub fn load(&mut self, st: &SavedState) {
+        self.all_notes_off();
+        for (i, sp) in st.parts.iter().take(2).enumerate() {
+            self.set_patch(i, sp.patch);
+            self.set_macros(i, sp.macros);
+            let pt = &mut self.parts[i];
+            pt.enabled = sp.enabled;
+            pt.volume = sp.volume.clamp(0.0, 2.0);
+            pt.lo = sp.lo.min(127);
+            pt.hi = sp.hi.min(127);
+            pt.transpose = sp.transpose.clamp(-48, 48);
+            pt.preset = sp.preset;
+        }
+        self.master = st.master.clamp(0.0, 2.0);
+        self.mode = st.mode.min(2);
+        self.split = st.split.clamp(1, 127);
+        self.configured = true;
+        self.generation = self.generation.wrapping_add(1);
+    }
+
+    /// A fresh engine at another sample rate with the same sound.
+    #[allow(dead_code)]
+    pub fn at_sample_rate(&self, sr: f32) -> Synth {
+        let mut s = Synth::new(sr);
+        s.load(&self.save());
+        s.configured = self.configured;
+        s.generation = self.generation;
+        s
     }
 
     pub fn set_patch(&mut self, part: usize, p: Patch) {
@@ -1396,5 +1497,70 @@ mod kit_tests {
             let end = tail[tail.len() - 4800..].iter().fold(0.0f32, |m, x| m.max(x.abs()));
             assert!(end < 1e-3, "{n}: still sounding after 6 s ({end})");
         }
+    }
+}
+
+#[cfg(test)]
+mod state_tests {
+    use super::*;
+
+    fn play(s: &mut Synth) -> Vec<f32> {
+        for n in [48u8, 60, 64, 67, 72] {
+            s.note_on(n, 0.8);
+        }
+        let mut buf = vec![0.0f32; 48000 * 2];
+        s.render(&mut buf, 2);
+        buf
+    }
+
+    /// A sound saved as JSON (as a DAW project stores it) comes back identical.
+    #[test]
+    fn saved_state_round_trips() {
+        let mut a = Synth::new(48000.0);
+        let p0 = Patch { engine: EngineKind::Fm, fm_voicing: 1, cutoff: 0.33, reverb: 0.4, ..Patch::default() };
+        let p1 = Patch { engine: EngineKind::Pluck, structure: 0.7, ..Patch::default() };
+        a.set_patch(0, p0);
+        a.set_patch(1, p1);
+        a.set_macros(0, [0.2, 0.9, 0.4, 0.6]);
+        a.parts[1].enabled = true;
+        a.parts[1].hi = 59;
+        a.parts[0].lo = 60;
+        a.parts[1].transpose = -12;
+        a.parts[0].volume = 0.6;
+        a.master = 0.7;
+        a.mode = 1;
+        a.split = 60;
+        let json = serde_json::to_string(&a.save()).unwrap();
+
+        let mut b = Synth::new(48000.0);
+        b.load(&serde_json::from_str(&json).unwrap());
+        assert!(b.configured);
+        assert_eq!(serde_json::to_string(&b.save()).unwrap(), json);
+
+        let mut a2 = Synth::new(48000.0);
+        a2.load(&a.save());
+        assert_eq!(play(&mut a2), play(&mut b), "restored sound differs");
+    }
+
+    /// Unknown or missing fields (an older or newer save) still load.
+    #[test]
+    fn partial_state_loads() {
+        let st: SavedState = serde_json::from_str(r#"{"parts":[{"patch":{"cutoff":0.2,"futureField":1}}],"extra":true}"#).unwrap();
+        let mut s = Synth::new(44100.0);
+        s.load(&st);
+        assert!((s.parts[0].base.cutoff - 0.2).abs() < 1e-6);
+        let out = play(&mut s);
+        assert!(out.iter().all(|x| x.is_finite()));
+    }
+
+    /// Changing sample rate keeps the sound's settings.
+    #[test]
+    fn sample_rate_change_keeps_sound() {
+        let mut a = Synth::new(44100.0);
+        a.set_patch(0, Patch { engine: EngineKind::Modal, structure: 0.5, ..Patch::default() });
+        a.configured = true;
+        let b = a.at_sample_rate(96000.0);
+        assert_eq!(b.sample_rate(), 96000.0);
+        assert_eq!(serde_json::to_string(&a.save()).unwrap(), serde_json::to_string(&b.save()).unwrap());
     }
 }

@@ -3,7 +3,8 @@
 Patchwork Lab's sound engine includes code translated from the projects below.
 All of them use permissive licenses (MIT or Apache-2.0). **No GPL or LGPL code
 is included**, and the GPL projects Surge and Dexed were deliberately not used,
-not even as reference.
+not even as reference. nih-plug's own VST3 export is switched off because it
+depends on the GPL-3 `vst3-sys` crate; the VST3 is made by clap-wrapper instead.
 
 | Component | Our file | Upstream | License |
 |---|---|---|---|
@@ -12,6 +13,10 @@ not even as reference.
 | Six-operator FM engine (algorithms, operator, envelope, level scaling) | `src/dx7.rs` | https://github.com/google/music-synthesizer-for-android | Apache-2.0 |
 | Tape saturation | `src/airwindows.rs` | https://github.com/airwindows/airwindows (`plugins/LinuxVST/src/Tape`) | MIT |
 | Ladder filter, FDN reverb, chorus | Cargo dependency `fundsp` | https://github.com/SamiPerttu/fundsp | MIT OR Apache-2.0 |
+| Plug-in framework (CLAP export, egui editor), built **without** its VST3 feature | `plugin/` dependency `nih_plug`, `nih_plug_egui` | https://github.com/robbert-vdh/nih-plug | ISC |
+| VST3 (and macOS AU) wrapper around the CLAP | `packaging/vst3` (downloaded at build time) | https://github.com/free-audio/clap-wrapper | MIT |
+| VST3 SDK, used by clap-wrapper | downloaded at build time | https://github.com/steinbergmedia/vst3sdk | MIT (since VST 3.8) |
+| CLAP headers | downloaded at build time | https://github.com/free-audio/clap | MIT |
 
 Each translated file says at the top what it was ported from and what was
 changed. Nothing here is an official release of, or endorsed by, any of these

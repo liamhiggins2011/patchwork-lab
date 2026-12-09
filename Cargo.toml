@@ -3,11 +3,19 @@ name = "patchwork-lab"
 version = "0.1.0"
 edition = "2021"
 
+[workspace]
+members = [".", "plugin"]
+resolver = "2"
+
 [dependencies]
 eframe = "0.31"
 cpal = "0.15"
 image = { version = "0.25", default-features = false, features = ["png"] }
 fundsp = { version = "0.23.0", default-features = false, features = ["std"] }
+serde = { version = "1", features = ["derive"] }
+
+[dev-dependencies]
+serde_json = "1"
 
 [profile.dev]
 opt-level = 2
