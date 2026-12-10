@@ -15,7 +15,15 @@ set(CMAKE_POSITION_INDEPENDENT_CODE ON)
 set(CMAKE_OSX_ARCHITECTURES "arm64;x86_64" CACHE STRING "")
 set(CMAKE_OSX_DEPLOYMENT_TARGET "11.0" CACHE STRING "")
 
+# clap-wrapper's own libraries use the static MSVC runtime (/MT); match it, so
+# the plug-in also needs no Visual C++ redistributable.
+set(CMAKE_MSVC_RUNTIME_LIBRARY "MultiThreaded$<$<CONFIG:Debug>:Debug>" CACHE STRING "")
+
 project(patchwork-lab-vst3 VERSION 0.1.0 LANGUAGES C CXX)
+if (APPLE)
+    # clap-wrapper's macOS sources are Objective-C++
+    enable_language(OBJC OBJCXX)
+endif()
 
 include(FetchContent)
 set(CLAP_WRAPPER_DOWNLOAD_DEPENDENCIES TRUE CACHE BOOL "" FORCE)
