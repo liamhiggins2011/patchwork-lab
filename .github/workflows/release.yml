@@ -82,7 +82,12 @@ jobs:
           mkdir -p "pkg/$d"
           cp target/release/patchwork-lab.exe "pkg/$d/Patchwork Lab.exe"
           cp target/release/patchwork_lab_plugin.dll "pkg/$d/Patchwork Lab.clap"
-          cp -R "$(find target/vst3 -name 'Patchwork Lab.vst3' -type d -prune | head -1)" "pkg/$d/"
+          # bash glob, not `find`: on Windows runners `find` can be find.exe
+          shopt -s globstar nullglob
+          vst=( target/vst3/**/"Patchwork Lab.vst3" )
+          printf 'VST3 found: %s\n' "${vst[@]}"
+          test ${#vst[@]} -gt 0 || { echo "no Patchwork Lab.vst3 built"; ls -R target/vst3 | grep -i vst3 | head -40; exit 1; }
+          cp -R "${vst[0]}" "pkg/$d/"
           cp README.md LICENSE-MIT THIRD_PARTY_NOTICES.md "pkg/$d/"
           cp -R LICENSES "pkg/$d/"
           cat > "pkg/$d/INSTALL.txt" <<'EOF'
