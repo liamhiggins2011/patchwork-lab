@@ -2,6 +2,8 @@
 name = "patchwork-lab"
 version = "0.1.0"
 edition = "2021"
+license = "MIT OR Apache-2.0"
+description = "A multi-engine software synth with a preset browser, as a standalone app and a CLAP/VST3 plug-in"
 
 [workspace]
 members = [".", "plugin"]

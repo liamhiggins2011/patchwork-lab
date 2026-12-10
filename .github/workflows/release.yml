@@ -1,0 +1,209 @@
+name: Build and release
+
+# Every push builds Linux, Windows and macOS zips (standalone app + CLAP + VST3).
+# Pushing a v* tag also attaches them to a GitHub release.
+on:
+  push:
+    branches: [main]
+    tags: ["v*"]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  linux:
+    # 22.04 = glibc 2.35, so the binaries also load in older distros and Flatpak DAWs
+    runs-on: ubuntu-22.04
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - name: Build dependencies
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq --no-install-recommends \
+            pkg-config cmake libx11-dev libxcursor-dev libxcb1-dev libxcb-icccm4-dev libx11-xcb-dev \
+            libxcb-dri2-0-dev libgl-dev libxrandr-dev libxi-dev libwayland-dev libxkbcommon-dev \
+            libasound2-dev libjack-jackd2-dev
+      - name: Sound tests
+        run: cargo test --release
+      - name: Build app + CLAP
+        run: cargo build --release --workspace
+      - name: Build VST3 (clap-wrapper)
+        run: |
+          cmake -S packaging/vst3 -B target/vst3 -DCMAKE_BUILD_TYPE=Release
+          cmake --build target/vst3 --config Release -j
+      - name: Package
+        run: |
+          d="Patchwork Lab for Linux"
+          mkdir -p "pkg/$d"
+          cp target/release/patchwork-lab "pkg/$d/patchwork-lab"
+          cp target/release/libpatchwork_lab_plugin.so "pkg/$d/Patchwork Lab.clap"
+          cp -R "$(find target/vst3 -name 'Patchwork Lab.vst3' -type d -prune | head -1)" "pkg/$d/"
+          cp README.md LICENSE-MIT THIRD_PARTY_NOTICES.md "pkg/$d/"
+          cp -R LICENSES "pkg/$d/"
+          cat > "pkg/$d/install.sh" <<'EOF'
+          #!/bin/sh
+          # Installs the plug-ins for this user (the VST3 loads the CLAP from ~/.clap).
+          set -e
+          cd "$(dirname "$0")"
+          mkdir -p ~/.clap ~/.vst3
+          cp "Patchwork Lab.clap" ~/.clap/
+          rm -rf ~/.vst3/"Patchwork Lab.vst3" && cp -R "Patchwork Lab.vst3" ~/.vst3/
+          echo "Installed to ~/.clap and ~/.vst3. Rescan plug-ins in your DAW."
+          EOF
+          chmod +x "pkg/$d/install.sh" "pkg/$d/patchwork-lab"
+          cd pkg && tar -czf ../Patchwork-Lab-Linux-x64.tar.gz "$d"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: linux
+          path: Patchwork-Lab-Linux-x64.tar.gz
+
+  windows:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - name: Build app + CLAP
+        run: cargo build --release --workspace
+      - name: Build VST3 (clap-wrapper)
+        run: |
+          cmake -S packaging/vst3 -B target/vst3
+          cmake --build target/vst3 --config Release
+      - name: Package
+        shell: bash
+        run: |
+          d="Patchwork Lab for Windows"
+          mkdir -p "pkg/$d"
+          cp target/release/patchwork-lab.exe "pkg/$d/Patchwork Lab.exe"
+          cp target/release/patchwork_lab_plugin.dll "pkg/$d/Patchwork Lab.clap"
+          cp -R "$(find target/vst3 -name 'Patchwork Lab.vst3' -type d -prune | head -1)" "pkg/$d/"
+          cp README.md LICENSE-MIT THIRD_PARTY_NOTICES.md "pkg/$d/"
+          cp -R LICENSES "pkg/$d/"
+          cat > "pkg/$d/INSTALL.txt" <<'EOF'
+          Copy "Patchwork Lab.clap" to  C:\Program Files\Common Files\CLAP\
+          Copy "Patchwork Lab.vst3" to  C:\Program Files\Common Files\VST3\
+          Install both: the VST3 loads the CLAP from the CLAP folder.
+          "Patchwork Lab.exe" is the standalone app and runs from anywhere.
+          EOF
+          cd pkg && 7z a -tzip ../Patchwork-Lab-Windows-x64.zip "$d" > /dev/null
+      - uses: actions/upload-artifact@v4
+        with:
+          name: windows
+          path: Patchwork-Lab-Windows-x64.zip
+
+  macos:
+    runs-on: macos-latest
+    env:
+      MACOSX_DEPLOYMENT_TARGET: "11.0"
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: x86_64-apple-darwin,aarch64-apple-darwin
+      - uses: Swatinem/rust-cache@v2
+      - name: Build universal app + CLAP (Intel and Apple Silicon)
+        run: |
+          for t in x86_64-apple-darwin aarch64-apple-darwin; do
+            cargo build --release --workspace --target $t
+          done
+          mkdir -p target/universal
+          lipo -create -output target/universal/patchwork-lab \
+            target/{x86_64,aarch64}-apple-darwin/release/patchwork-lab
+          lipo -create -output target/universal/plugin.dylib \
+            target/{x86_64,aarch64}-apple-darwin/release/libpatchwork_lab_plugin.dylib
+      - name: Make bundles
+        run: |
+          b="target/bundled"
+          clap="$b/Patchwork Lab.clap"
+          mkdir -p "$clap/Contents/MacOS"
+          cp target/universal/plugin.dylib "$clap/Contents/MacOS/Patchwork Lab"
+          printf 'BNDL????' > "$clap/Contents/PkgInfo"
+          cat > "$clap/Contents/Info.plist" <<'EOF'
+          <?xml version="1.0" encoding="UTF-8"?>
+          <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+          <plist version="1.0"><dict>
+            <key>CFBundleExecutable</key><string>Patchwork Lab</string>
+            <key>CFBundleIdentifier</key><string>com.hirephaze.patchwork-lab.clap</string>
+            <key>CFBundleName</key><string>Patchwork Lab</string>
+            <key>CFBundlePackageType</key><string>BNDL</string>
+            <key>CFBundleShortVersionString</key><string>0.1.0</string>
+            <key>CFBundleVersion</key><string>0.1.0</string>
+            <key>NSHighResolutionCapable</key><true/>
+          </dict></plist>
+          EOF
+          app="$b/Patchwork Lab.app"
+          mkdir -p "$app/Contents/MacOS"
+          cp target/universal/patchwork-lab "$app/Contents/MacOS/patchwork-lab"
+          cat > "$app/Contents/Info.plist" <<'EOF'
+          <?xml version="1.0" encoding="UTF-8"?>
+          <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+          <plist version="1.0"><dict>
+            <key>CFBundleExecutable</key><string>patchwork-lab</string>
+            <key>CFBundleIdentifier</key><string>com.hirephaze.patchwork-lab</string>
+            <key>CFBundleName</key><string>Patchwork Lab</string>
+            <key>CFBundlePackageType</key><string>APPL</string>
+            <key>CFBundleShortVersionString</key><string>0.1.0</string>
+            <key>CFBundleVersion</key><string>0.1.0</string>
+            <key>LSMinimumSystemVersion</key><string>11.0</string>
+            <key>NSHighResolutionCapable</key><true/>
+          </dict></plist>
+          EOF
+      - name: Build VST3 (clap-wrapper, CLAP embedded)
+        run: |
+          cmake -S packaging/vst3 -B target/vst3 -DCMAKE_BUILD_TYPE=Release \
+                -DPL_CLAP="$PWD/target/bundled/Patchwork Lab.clap"
+          cmake --build target/vst3 --config Release -j
+          cp -R "$(find target/vst3 -name 'Patchwork Lab.vst3' -type d -prune | head -1)" target/bundled/
+      - name: Ad-hoc sign
+        run: |
+          for x in clap vst3 app; do
+            codesign --force --deep --sign - "target/bundled/Patchwork Lab.$x"
+            codesign --verify --deep --verbose=2 "target/bundled/Patchwork Lab.$x"
+          done
+          lipo -info "target/bundled/Patchwork Lab.vst3/Contents/MacOS/Patchwork Lab"
+      - name: Package
+        run: |
+          d="Patchwork Lab for Mac"
+          mkdir -p "pkg/$d"
+          cp -R target/bundled/"Patchwork Lab".{app,clap,vst3} "pkg/$d/"
+          cp README.md LICENSE-MIT THIRD_PARTY_NOTICES.md "pkg/$d/"
+          cp -R LICENSES "pkg/$d/"
+          cat > "pkg/$d/install-plugins.command" <<'EOF'
+          #!/bin/sh
+          # Installs the plug-ins for this user and clears the download quarantine.
+          cd "$(dirname "$0")"
+          P=~/Library/Audio/Plug-Ins
+          mkdir -p "$P/CLAP" "$P/VST3"
+          rm -rf "$P/CLAP/Patchwork Lab.clap" "$P/VST3/Patchwork Lab.vst3"
+          cp -R "Patchwork Lab.clap" "$P/CLAP/"
+          cp -R "Patchwork Lab.vst3" "$P/VST3/"
+          xattr -dr com.apple.quarantine "$P/CLAP/Patchwork Lab.clap" "$P/VST3/Patchwork Lab.vst3" "Patchwork Lab.app" 2>/dev/null
+          echo "Installed. Rescan plug-ins in your DAW."
+          EOF
+          chmod +x "pkg/$d/install-plugins.command"
+          cd pkg && ditto -c -k --keepParent "$d" ../Patchwork-Lab-Mac-Universal.zip
+      - uses: actions/upload-artifact@v4
+        with:
+          name: macos
+          path: Patchwork-Lab-Mac-Universal.zip
+
+  release:
+    if: startsWith(github.ref, 'refs/tags/v')
+    needs: [linux, windows, macos]
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          path: dist
+          merge-multiple: true
+      - name: Publish the release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          ls -l dist
+          gh release create "$GITHUB_REF_NAME" dist/* --repo "$GITHUB_REPOSITORY" \
+            --title "Patchwork Lab $GITHUB_REF_NAME" --generate-notes
